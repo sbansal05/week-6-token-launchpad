@@ -1,47 +1,98 @@
-import { createInitializeMint2Instruction, getMinimumBalanceForRentExemptMint, MINT_SIZE, TOKEN_PROGRAM_ID } from '@solana/spl-token';
+import { createAssociatedTokenAccountInstruction, createInitializeMetadataPointerInstruction, createInitializeMintInstruction, createMintToInstruction, ExtensionType, getAssociatedTokenAddressSync, getMintLen } from '@solana/spl-token';
 import { useConnection, useWallet } from '@solana/wallet-adapter-react';
-import { Keypair, SystemProgram } from '@solana/web3.js';
+import { Keypair, SystemProgram, Transaction } from '@solana/web3.js';
+import { useState } from 'react';
+import { TOKEN_2022_PROGRAM_ID, TYPE_SIZE, LENGTH_SIZE } from '@solana/spl-token';
+import { pack, createInitializeInstruction } from '@solana/spl-token-metadata';
+
 
 export function TokenLaunchpad() {
 
     const wallet  = useWallet();
-    const connection = useConnection();
+    const { connection } = useConnection();
+
+    const [name, setName] = useState("");
+    const [symbol, setSymbol] = useState("");
+    const [image, setImage] = useState("");
+    const [supply, setSupply] = useState("");
 
     async function createToken() {
-        const name = document.getElementById('name').value;
-        const symbol = document.getElementById('symbol').value;
-        const image = document.getElementById('image').value;
-        const initialSupply = document.getElementById('initialSupply').value;
+        if (!wallet.publicKey) {
+            alert("Connect wallet first");
+            return;
+        }
 
-        const lamports = await getMinimumBalanceForRentExemptMint(connection);
-        const keypair = Keypair.generate();
+        const mintKeypair = Keypair.generate();
+        
+        const metadata = {
+            mint: mintKeypair.publicKey,
+            name,
+            symbol,
+            uri: image,
+            additionalMetadata: []
+        };
+
+        const mintLen = getMintLen([ExtensionType.MetadataPointer]);
+        const metadataLen = TYPE_SIZE + LENGTH_SIZE + pack(metadata).length;
+
+
+        const lamports = await connection.getMinimumBalanceForRentExemption(mintLen + metadataLen);
         const transaction = new Transaction().add(
             SystemProgram.createAccount({
                 fromPubkey: wallet.publicKey,
-                newAccountPubkey: keypair.publicKey,
-                space: MINT_SIZE,
+                newAccountPubkey: mintKeypair.publicKey,
+                space: mintLen,
                 lamports,
-                programId: TOKEN_PROGRAM_ID,
+                programId: TOKEN_2022_PROGRAM_ID,
             }),
+            createInitializeMetadataPointerInstruction(mintKeypair.publicKey, wallet.publicKey, mintKeypair.publicKey, TOKEN_2022_PROGRAM_ID),
 
-            createInitializeMint2Instruction(keypair.publicKey, 6, wallet.publicKey, wallet.publicKey, TOKEN_PROGRAM_ID)
+            createInitializeMintInstruction(mintKeypair.publicKey, 9, wallet.publicKey, null, TOKEN_2022_PROGRAM_ID),
+            createInitializeInstruction({
+                programId: TOKEN_2022_PROGRAM_ID,
+                mint: mintKeypair.publicKey,
+                metadata: mintKeypair.publicKey,
+                name: metadata.name,
+                symbol: metadata.symbol,
+                uri: metadata.uri,
+                mintAuthority: wallet.publicKey,
+                updateAuthority: wallet.publicKey,
+            }),
         );
-        const recentBlockHash = await connection.getLatestBlockHash();
-        transaction.recentBlockHash = recentBlockHash.blockHash;
         transaction.feePayer = wallet.publicKey;
+        transaction.recentBlockhash = (await connection.getLatestBlockhash()).blockhash;
+        transaction.partialSign(mintKeypair);
 
-        transaction.partialSign(keypair);
-        let response = await wallet.sendTransaction(transaction, connection); //signing the rest of the txn
-        console.log(response);
+        await wallet.sendTransaction(transaction, connection);
+        console.log(`Token mint created at ${mintKeypair.publicKey.toBase58()}`);
 
+        const associatedToken = getAssociatedTokenAddressSync(
+            mintKeypair.publicKey,
+            wallet.publicKey,
+            false,
+            TOKEN_2022_PROGRAM_ID
+        );
 
+        console.log(associatedToken.toBase58());
 
-        console.log({
-            name,
-            symbol,
-            image,
-            initialSupply
-        })
+        const transaction2 = new Transaction().add(
+            createAssociatedTokenAccountInstruction(
+                wallet.publicKey,
+                associatedToken,
+                wallet.publicKey,
+                mintKeypair.publicKey,
+                TOKEN_2022_PROGRAM_ID,
+            ),
+        );
+
+        await wallet.sendTransaction(transaction2, connection);
+
+        const transaction3 = new Transaction().add(
+            createMintToInstruction(mintKeypair.publicKey, associatedToken, wallet.publicKey, Number(supply) * 10 ** 9, [], TOKEN_2022_PROGRAM_ID)
+        );
+        await wallet.sendTransaction(transaction3, connection);
+
+        console.log("MINTED!")
     }
     return  <div style={{
         height: '100vh',
@@ -51,10 +102,10 @@ export function TokenLaunchpad() {
         flexDirection: 'column'
     }}>
         <h1>Solana Token Launchpad</h1>
-        <input className='inputText' id='name' type='text' placeholder='Name'></input> <br />
-        <input className='inputText' id='symbol' type='text' placeholder='Symbol'></input> <br />
-        <input className='inputText' id='image' type='text' placeholder='Image URL'></input> <br />
-        <input className='inputText' id='initialSupply' type='text' placeholder='Initial Supply'></input> <br />
+        <input className='inputText'  type='text' placeholder='Name' onChange={(e) => setName(e.target.value)}></input> <br />
+        <input className='inputText'  type='text' placeholder='Symbol' onChange={(e) => setSymbol(e.target.value)}></input> <br />
+        <input className='inputText'  type='text' placeholder='Image URL' onChange={(e) => setImage(e.target.value)}></input> <br />
+        <input className='inputText'  type='text' placeholder='Initial Supply' onChange={(e) => setSupply(e.target.value)}></input> <br />
         <button onClick={createToken} className='btn'>Create a token</button>
 
     </div>
